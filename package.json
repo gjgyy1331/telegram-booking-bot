@@ -1,0 +1,13 @@
+{
+  "name": "telegram-booking-bot",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Telegram bot for booking appointments",
+  "type": "module",
+  "engines": { "node": ">=24.2" },
+  "scripts": {
+    "start": "node --env-file=.env bot.js",
+    "test": "node --test"
+  },
+  "dependencies": { "grammy": "^1.48.0" }
+}
