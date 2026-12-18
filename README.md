@@ -2,6 +2,10 @@
 
 Telegram bot that lets clients book a visit in four taps. The demo business is a fictional barbershop.
 
+![Booking flow: service, day, time, confirmation and the owner's notification](screenshots/1-flow.png)
+
+![The live bot in Telegram Desktop](screenshots/2-telegram.png)
+
 ## Features
 
 - Service, day and time chosen with inline buttons, then a confirmation step
