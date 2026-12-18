@@ -5,17 +5,18 @@ import { createBot, openDb } from "./bot.js";
 const ADMIN = 99;
 
 // Thursday 17 December 2026, 14:30 UTC. No network: API calls are recorded instead of sent.
-function setup({ failAdmin = false } = {}) {
+// `fail(method, payload)` returning true makes that API call fail.
+function setup({ fail = () => false, timeZone } = {}) {
   const calls = [];
   let id = 0;
   const clock = { now: new Date("2026-12-17T14:30:00Z") };
   const db = openDb(":memory:");
   const bot = createBot("1:test", {
-    db, adminId: ADMIN, now: () => clock.now,
+    db, adminId: ADMIN, timeZone, now: () => clock.now,
     botInfo: { id: 1, is_bot: true, first_name: "Bot", username: "test_bot" },
   });
   bot.api.config.use(async (_prev, method, payload) => {
-    if (failAdmin && payload.chat_id === ADMIN) return { ok: false, error_code: 403, description: "blocked" };
+    if (fail(method, payload)) return { ok: false, error_code: 400, description: "test failure" };
     calls.push({ method, ...payload });
     return { ok: true, result: true };
   });
@@ -99,7 +100,41 @@ test("only the admin sees the full list", async () => {
 });
 
 test("a failed admin notification does not lose the booking", async () => {
-  const t = setup({ failAdmin: true });
+  const t = setup({ fail: (_method, payload) => payload.chat_id === ADMIN });
   assert.match((await t.tap(5, "confirm:cut:2026-12-18:10:00")).text, /Booked/);
   assert.equal(count(t.db), 1);
+});
+
+test("a tap still works when Telegram says the query is too old", async () => {
+  const t = setup({ fail: (method) => method === "answerCallbackQuery" });
+  assert.match((await t.tap(5, "confirm:cut:2026-12-18:10:00")).text, /Booked/);
+  assert.equal(count(t.db), 1);
+});
+
+test("the admin is told about bookings and cancellations even if the client's message cannot be updated", async () => {
+  const t = setup({ fail: (method) => method === "editMessageText" });
+  // bot.catch handles errors only while polling, so here the failed edit reaches the test.
+  await assert.rejects(t.tap(5, "confirm:cut:2026-12-18:10:00"));
+  assert.match(t.last(ADMIN).text, /New booking/);
+  const [cancel] = buttons(await t.send(5, "/my"));
+  await assert.rejects(t.tap(5, cancel));
+  assert.match(t.last(ADMIN).text, /Cancelled/);
+});
+
+test("confirming another service for an already booked slot shows the real booking", async () => {
+  const t = setup();
+  await t.tap(5, "confirm:cut:2026-12-18:10:00");
+  assert.match((await t.tap(5, "confirm:combo:2026-12-18:10:00")).text, /Booked: Haircut, /);
+});
+
+test("a wrong time zone stops the bot at startup", () => {
+  assert.throws(() => setup({ timeZone: "London" }), /time zone/);
+});
+
+test("a full week is explained instead of showing an empty day list", async () => {
+  const t = setup();
+  const insert = t.db.prepare("INSERT INTO bookings (user_id, client, service, day, time) VALUES (1, 'X', 'cut', ?, ?)");
+  for (const day of [17, 18, 19, 21, 22, 23])
+    for (let h = 10; h <= 18; h++) insert.run(`2026-12-${day}`, `${h}:00`);
+  assert.match((await t.tap(5, "service:cut")).text, /No free times/);
 });

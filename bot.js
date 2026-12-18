@@ -32,6 +32,7 @@ export function createBot(token, { db, adminId, timeZone = "UTC", now = () => ne
 
   // "2026-12-18 14:05" in the shop's time zone; compares correctly as text.
   const localNow = () => now().toLocaleString("sv-SE", { timeZone }).slice(0, 16);
+  localNow(); // a wrong time zone must stop the bot now, not break every booking later
 
   const openDays = () => {
     const today = Date.parse(localNow().slice(0, 10));
@@ -54,7 +55,8 @@ export function createBot(token, { db, adminId, timeZone = "UTC", now = () => ne
 
   const notifyAdmin = async (text) => {
     if (!adminId) return;
-    // A failed notification must not undo or hide the client's booking.
+    // Never throws: a failed notification must not hide the booking from the client.
+    // Call it before updating the client's message, which can fail.
     await bot.api.sendMessage(adminId, text).catch((e) => console.error("Admin notification failed:", e.message));
   };
 
@@ -63,9 +65,9 @@ export function createBot(token, { db, adminId, timeZone = "UTC", now = () => ne
     for (const [id, s] of Object.entries(SERVICES)) kb.text(`${s.name}, ${s.price}`, `service:${id}`).row();
     return kb;
   };
-  const dayMenu = (service) => {
+  const dayMenu = (service, days) => {
     const kb = new InlineKeyboard();
-    openDays().filter((d) => freeTimes(d).length).forEach((d, i) => {
+    days.forEach((d, i) => {
       kb.text(dayLabel(d), `day:${service}:${d}`);
       if (i % 2) kb.row();
     });
@@ -100,9 +102,9 @@ export function createBot(token, { db, adminId, timeZone = "UTC", now = () => ne
     return ctx.reply(all.length ? all.map((b) => `• ${describe(b)}: ${b.client}`).join("\n") : "No upcoming bookings.");
   });
 
-  // Answer first so the button never keeps spinning.
+  // Answer first so the button never keeps spinning. Telegram rejects late answers; the tap itself still counts.
   chat.on("callback_query:data", async (ctx, next) => {
-    await ctx.answerCallbackQuery();
+    await ctx.answerCallbackQuery().catch(() => {});
     await next();
   });
 
@@ -112,7 +114,9 @@ export function createBot(token, { db, adminId, timeZone = "UTC", now = () => ne
   chat.callbackQuery(/^service:(\w+)$/, (ctx) => {
     const service = ctx.match[1];
     if (!SERVICES[service]) return ctx.editMessageText("Choose a service:", { reply_markup: serviceMenu() });
-    return ctx.editMessageText(`${SERVICES[service].name}. Choose a day:`, { reply_markup: dayMenu(service) });
+    const days = openDays().filter((d) => freeTimes(d).length);
+    const prompt = days.length ? "Choose a day:" : `No free times in the next ${DAYS_AHEAD} days.`;
+    return ctx.editMessageText(`${SERVICES[service].name}. ${prompt}`, { reply_markup: dayMenu(service, days) });
   });
 
   chat.callbackQuery(/^day:(\w+):([\d-]+)$/, (ctx) => {
@@ -138,11 +142,12 @@ export function createBot(token, { db, adminId, timeZone = "UTC", now = () => ne
   chat.callbackQuery(/^confirm:(\w+):([\d-]+):([\d:]+)$/, async (ctx) => {
     const [, service, day, time] = ctx.match;
     const booking = { service, day, time };
-    const done = `Booked: ${describe(booking)}.\n\nSee or cancel: /my`;
+    const done = (b) => `Booked: ${describe(b)}.\n\nSee or cancel: /my`;
 
     // A double tap on Confirm must not tell the client their own slot is taken.
     const mine = upcoming(ctx.from.id);
-    if (mine.some((b) => b.day === day && b.time === time)) return ctx.editMessageText(done);
+    const existing = mine.find((b) => b.day === day && b.time === time);
+    if (existing) return ctx.editMessageText(done(existing));
     if (mine.length >= MAX_PER_CLIENT)
       return ctx.editMessageText(`You already have ${MAX_PER_CLIENT} bookings. Cancel one first: /my`);
     if (!SERVICES[service] || !freeTimes(day).includes(time))
@@ -152,16 +157,16 @@ export function createBot(token, { db, adminId, timeZone = "UTC", now = () => ne
     const client = username ? `${first_name} (@${username})` : first_name;
     db.prepare("INSERT INTO bookings (user_id, client, service, day, time) VALUES (?, ?, ?, ?, ?)")
       .run(ctx.from.id, client, service, day, time);
-    await ctx.editMessageText(done);
     await notifyAdmin(`New booking: ${describe(booking)}\nClient: ${client}`);
+    await ctx.editMessageText(done(booking));
   });
 
   chat.callbackQuery(/^cancel:(\d+)$/, async (ctx) => {
     const booking = upcoming(ctx.from.id).find((b) => b.id === Number(ctx.match[1]));
     if (!booking) return ctx.editMessageText("This booking was already cancelled or has passed. /my");
     db.prepare("DELETE FROM bookings WHERE id = ?").run(booking.id);
-    await ctx.editMessageText(`Cancelled: ${describe(booking)}.\n\nBook again: /book`);
     await notifyAdmin(`Cancelled: ${describe(booking)}\nClient: ${booking.client}`);
+    await ctx.editMessageText(`Cancelled: ${describe(booking)}.\n\nBook again: /book`);
   });
 
   chat.on("message", (ctx) => ctx.reply("Book a visit: /book\nYour bookings: /my"));

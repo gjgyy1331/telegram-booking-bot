@@ -15,7 +15,7 @@ Telegram bot that lets clients book a visit in four taps. The demo business is a
 Needs Node.js 24.2 or newer.
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and copy its token.
-2. Copy `.env.example` to `.env` and paste the token.
+2. Copy `.env.example` to `.env`, paste the token and set `TIME_ZONE` to the business's time zone, for example `Europe/London`. Otherwise past times may be offered.
 3. Run:
 
 ```
